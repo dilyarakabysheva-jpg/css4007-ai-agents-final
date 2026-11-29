@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Направления обследования. Английские коды, потому что на неделе 13
 # они станут значениями enum в JSON-схеме инструмента search_methods.
@@ -91,15 +91,37 @@ class Method(BaseModel):
 
 
 class MethodQuery(BaseModel):
-    """Аргументы поиска. На неделе 13 модель будет передавать их в инструмент."""
+    """Аргументы search_methods. Лишние поля от модели запрещены."""
+
+    model_config = ConfigDict(extra="forbid")
 
     age_months: int = Field(ge=MIN_AGE_MONTHS, le=MAX_AGE_MONTHS)
     area: Area
 
 
+Measure = Literal["active_vocabulary"]
+
+
+class NormQuery(BaseModel):
+    """Аргументы check_age_norm. Лишние поля от модели запрещены."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    age_months: int = Field(ge=MIN_AGE_MONTHS, le=MAX_AGE_MONTHS)
+    measure: Measure
+    score: int = Field(ge=0, le=20000)
+
+
 class AssessmentAdvice(BaseModel):
-    """Ответ агента в строгой форме."""
+    """Итоговый ответ агента в строгой форме.
+
+    С недели 13 списки могут быть пустыми: на общий вопрос («Что такое ТНР?»)
+    агент отвечает без направлений и методик. methods — это id методик,
+    и каждый из них должен прийти из вызова search_methods в этом же запуске.
+    """
 
     summary: str = Field(min_length=1)
-    recommended_areas: list[str] = Field(min_length=1)
-    next_steps: list[str] = Field(min_length=1)
+    recommended_areas: list[str] = Field(default_factory=list)
+    methods: list[str] = Field(default_factory=list)
+    next_steps: list[str] = Field(default_factory=list)
+    missing_info: list[str] = Field(default_factory=list)

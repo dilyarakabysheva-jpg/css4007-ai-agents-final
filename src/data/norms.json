@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "note": "Reference values for screening only, not diagnostic criteria. Points up to 48 months follow the widely cited E.A. Arkin data on active vocabulary; the 60- and 72-month points use the range commonly given in Russian speech therapy textbooks. To be checked against the printed sources.",
+  "measures": {
+    "active_vocabulary": {
+      "unit": "слов",
+      "description": "Объём активного словаря (количество слов, которые ребёнок употребляет сам)",
+      "source": "Е.А. Аркин (до 4 лет); учебники по логопедии (5–6 лет)",
+      "points": [
+        {"age_months": 12, "expected": 9},
+        {"age_months": 18, "expected": 39},
+        {"age_months": 24, "expected": 300},
+        {"age_months": 42, "expected": 1110},
+        {"age_months": 48, "expected": 1926},
+        {"age_months": 60, "expected": 2500},
+        {"age_months": 72, "expected": 3000}
+      ]
+    }
+  }
+}
