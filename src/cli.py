@@ -16,14 +16,39 @@ def format_age(months):
 
 
 def run_advice(request):
-    advice = Agent().run(request)
+    """Неделя 13: модель сама решает, вызывать ли search_methods и check_age_norm."""
+    agent = Agent()
+    advice = agent.run(request)
+    state = agent.last_state
+
     print(advice.summary)
-    print("\nНаправления обследования:")
-    for area in advice.recommended_areas:
-        print(f"  - {area}")
-    print("\nСледующие шаги:")
-    for step in advice.next_steps:
-        print(f"  - {step}")
+    if advice.recommended_areas:
+        print("\nНаправления обследования:")
+        for area in advice.recommended_areas:
+            print(f"  - {area}")
+    if advice.methods:
+        # Названия берутся из базы по id, а не из текста модели.
+        db = MethodDatabase()
+        print("\nМетодики из базы:")
+        for method_id in advice.methods:
+            method = db.get(method_id)
+            if method:
+                print(f"  - {method.authors}. «{method.title}»")
+    if advice.next_steps:
+        print("\nСледующие шаги:")
+        for step in advice.next_steps:
+            print(f"  - {step}")
+    if advice.missing_info:
+        print("\nНе хватает данных:")
+        for item in advice.missing_info:
+            print(f"  - {item}")
+
+    print("\nВызовы инструментов:")
+    if not state.tool_calls:
+        print("  нет (модель ответила без инструментов)")
+    for call in state.tool_calls:
+        status = "ok" if call["ok"] else "ошибка"
+        print(f"  - {call['name']}({call['arguments']}) -> {status}")
 
 
 def run_profile(request):

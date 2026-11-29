@@ -7,16 +7,28 @@ from .age import parse_age_months
 from .config import Config
 from .llm import LLMClient, LLMError
 from .schemas import Area, AssessmentAdvice, ChildProfile, ProfileExtraction
+from .tools import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
-    "Ты помощник логопеда. Ты НЕ ставишь диагноз. "
-    "Ты помогаешь специалисту выбрать направления логопедического обследования "
-    "и объясняешь, что каждое из них проверяет. "
-    "Если данных не хватает, скажи, чего именно не хватает. "
-    "Отвечай только объектом JSON с полями: "
-    "summary (строка), recommended_areas (массив строк), next_steps (массив строк)."
+    "Ты помощник логопеда. Ты НЕ ставишь диагноз: ты помогаешь специалисту выбрать "
+    "направления и методики обследования и объясняешь, что каждое из них проверяет.\n"
+    "У тебя есть инструменты:\n"
+    "- search_methods: методики из локальной базы по возрасту (в месяцах) и направлению;\n"
+    "- check_age_norm: сравнение числового результата ребёнка с возрастной нормой.\n"
+    "Правила:\n"
+    "1. Называй ТОЛЬКО методики, которые вернул search_methods в этом разговоре. "
+    "Никаких методик из своей памяти (GFTA, PPVT и т.п.).\n"
+    "2. Если в запросе есть число и вопрос о норме, используй check_age_norm и не считай сам.\n"
+    "3. На общие вопросы (определения, термины) отвечай сразу, без инструментов.\n"
+    "4. Если инструмент вернул error или пустой список, честно скажи об этом.\n"
+    "5. Если не хватает данных (например, возраста), не угадывай: перечисли их в missing_info.\n"
+    "Возраст переводи в месяцы: 4 года 2 месяца = 50.\n"
+    "Итоговый ответ — только объект JSON с полями: "
+    "summary (строка), recommended_areas (массив строк), "
+    "methods (массив id методик из результатов search_methods), "
+    "next_steps (массив строк), missing_info (массив строк)."
 )
 
 EXTRACT_PROMPT = (
@@ -61,7 +73,7 @@ def extract_json(content):
 
 
 class AgentState:
-    """Состояние одного запуска. На неделе 13 сюда лягут вызовы инструментов."""
+    """Состояние одного запуска: история сообщений, журнал вызовов инструментов, шаги."""
 
     def __init__(self, request):
         self.request = request
@@ -69,27 +81,82 @@ class AgentState:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": request},
         ]
-        self.tool_calls = []
+        self.tool_calls = []  # журнал: [{"name", "arguments", "ok"}]
+        self.returned_method_ids = set()  # id, которые реально пришли из search_methods
         self.step = 0
 
 
 class Agent:
-    def __init__(self, client=None, tools=None):
+    def __init__(self, client=None, registry=None):
         self.client = client or LLMClient()
-        self.tools = tools or []
+        self.registry = registry or ToolRegistry()
+        self.last_state = None
 
     def run(self, request):
+        """Цикл агента: модель -> (инструменты -> модель)* -> проверенный ответ.
+
+        Какие инструменты вызывать, решает модель через tool_calls.
+        Цикл ограничен Config.max_steps, чтобы агент не мог работать бесконечно.
+        """
         if not request or not request.strip():
             raise ValueError("Пустой запрос")
         state = AgentState(request.strip())
+        self.last_state = state
         while state.step < Config.max_steps:
             state.step += 1
             logger.info("шаг %s из %s", state.step, Config.max_steps)
-            response = self.client.chat(state.messages, tools=self.tools or None)
+            response = self.client.chat(state.messages, tools=self.registry.specs)
             message = response.choices[0].message
-            # Неделя 13: здесь появится ветка if message.tool_calls
-            return self.parse(message.content)
+
+            if getattr(message, "tool_calls", None):
+                self._run_tools(state, message)
+                continue
+
+            advice = self.parse(message.content)
+            ungrounded = [m for m in advice.methods if m not in state.returned_method_ids]
+            if ungrounded:
+                logger.warning("модель назвала методики не из инструмента: %s", ungrounded)
+                state.messages.append({"role": "assistant", "content": message.content})
+                state.messages.append({
+                    "role": "user",
+                    "content": (
+                        "Эти id не возвращал search_methods: " + ", ".join(ungrounded) + ". "
+                        "Убери их или вызови search_methods и используй только его результаты. "
+                        "Ответь снова объектом JSON."
+                    ),
+                })
+                continue
+            return advice
         raise LLMError(f"Превышен лимит шагов: {Config.max_steps}")
+
+    def _run_tools(self, state, message):
+        """Выполняет все вызовы инструментов из ответа модели и возвращает ей результаты."""
+        state.messages.append({
+            "role": "assistant",
+            "content": message.content or "",
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.function.name, "arguments": call.function.arguments},
+                }
+                for call in message.tool_calls
+            ],
+        })
+        for call in message.tool_calls:
+            result = self.registry.execute(call.function.name, call.function.arguments)
+            if call.function.name == "search_methods":
+                state.returned_method_ids.update(m["id"] for m in result.get("methods", []))
+            state.tool_calls.append({
+                "name": call.function.name,
+                "arguments": call.function.arguments,
+                "ok": "error" not in result,
+            })
+            state.messages.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(result, ensure_ascii=False),
+            })
 
     def extract_profile(self, text):
         """Свободный текст -> проверенный ChildProfile.
