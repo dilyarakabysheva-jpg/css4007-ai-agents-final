@@ -28,5 +28,6 @@ def test_ответ_без_json_даёт_понятную_ошибку():
 
 
 def test_неполный_json_отклоняется():
+    # с недели 13 списки в ответе необязательны, но summary обязателен
     with pytest.raises(ValidationError):
-        Agent.parse('{"summary": "только одно поле"}')
+        Agent.parse('{"recommended_areas": ["звукопроизношение"]}')
