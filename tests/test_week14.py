@@ -1,6 +1,9 @@
 """Тесты недели 14: build_protocol, журнал вызовов, обработка ошибок инструментов."""
 
 import json
+from types import SimpleNamespace
+
+import pytest
 
 from src.agent import Agent
 from src.tools import ToolRegistry
@@ -124,3 +127,64 @@ def test_внутренняя_ошибка_инструмента_возвращ
     monkeypatch.setattr(registry.method_db, "load", broken)
     result = call(registry, "search_methods", age_months=50, area="articulation")
     assert result == {"error": "Внутренняя ошибка инструмента search_methods: RuntimeError"}
+
+
+# --- живой запуск 5 декабря: gpt-oss на Groq вызвал несуществующий инструмент «JSON» ---
+
+def rejected(failed_generation):
+    from src.llm import ToolCallRejected
+    return ToolCallRejected("Модель вызвала несуществующий инструмент", failed_generation)
+
+
+def test_ответ_оформленный_как_вызов_json_принимается_после_проверки():
+    client = ScriptedClient(
+        reply(tool_calls=[tool_call("c1", "search_methods", {"age_months": 50, "area": "articulation"})]),
+        rejected(json.dumps({"name": "JSON", "arguments": {
+            "summary": "Рекомендуется обследовать звукопроизношение.",
+            "methods": ["filicheva_chirkina_onr"],
+        }}, ensure_ascii=False)),
+    )
+    advice = Agent(client=client).run("Мальчик 4 года 2 месяца, не произносит Р и Л")
+    assert advice.methods == ["filicheva_chirkina_onr"]
+
+
+def test_спасённый_ответ_тоже_проходит_проверку_методик():
+    client = ScriptedClient(
+        rejected(json.dumps({"name": "JSON", "arguments": {"summary": "ok", "methods": ["GFTA-2"]}})),
+        reply(tool_calls=[tool_call("c1", "search_methods", {"age_months": 50, "area": "articulation"})]),
+        final(methods=["nishcheva_speech_card"]),
+    )
+    advice = Agent(client=client).run("Мальчик 4 года 2 месяца, нет Р")
+    assert advice.methods == ["nishcheva_speech_card"]
+
+
+def test_после_отклонённого_вызова_модель_получает_подсказку_и_повторяет():
+    client = ScriptedClient(rejected(None), final(summary="ТНР — тяжёлые нарушения речи."))
+    advice = Agent(client=client).run("Что такое ТНР?")
+    assert advice.summary.startswith("ТНР")
+    hint = client.sent[1]["messages"][-1]["content"]
+    assert "несуществующего инструмента" in hint
+
+
+def test_ошибка_groq_tool_use_failed_распознаётся():
+    from openai import BadRequestError
+
+    from src.llm import LLMClient, ToolCallRejected, tool_failure_details
+
+    body = {"message": "Tool call validation failed", "code": "tool_use_failed",
+            "failed_generation": '{"name": "JSON", "arguments": {"summary": "ok"}}'}
+    assert tool_failure_details(body)[0] == "tool_use_failed"
+    assert tool_failure_details({"error": body})[1] == body["failed_generation"]
+
+    error = BadRequestError.__new__(BadRequestError)
+    Exception.__init__(error, "Error code: 400 - Tool call validation failed")
+    error.body = body
+
+    def create(**payload):
+        raise error
+
+    client = LLMClient.__new__(LLMClient)
+    client._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(ToolCallRejected) as caught:
+        client.chat([{"role": "user", "content": "x"}], tools=[])
+    assert caught.value.failed_generation == body["failed_generation"]

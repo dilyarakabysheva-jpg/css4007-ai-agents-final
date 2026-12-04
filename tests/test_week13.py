@@ -44,7 +44,10 @@ class ScriptedClient:
         self.sent.append({"messages": [dict(m) for m in messages], "tools": tools})
         if not self.responses:
             raise AssertionError("модель вызвана больше раз, чем ожидалось")
-        return self.responses.pop(0)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):  # так имитируется ошибка провайдера
+            raise item
+        return item
 
 
 def tool_messages(client, call_index):
