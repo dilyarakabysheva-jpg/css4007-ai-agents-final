@@ -53,9 +53,10 @@ def tool_messages(client, call_index):
 
 # --- описание инструментов для модели ---
 
-def test_модели_доступны_два_инструмента_со_схемами():
+def test_модели_доступны_инструменты_со_схемами():
+    # с недели 14 инструментов три: добавился build_protocol
     names = [spec["function"]["name"] for spec in TOOL_SPECS]
-    assert names == ["search_methods", "check_age_norm"]
+    assert names == ["search_methods", "check_age_norm", "build_protocol"]
     area = TOOL_SPECS[0]["function"]["parameters"]["properties"]["area"]
     assert "articulation" in area["enum"]
     assert TOOL_SPECS[0]["function"]["parameters"]["additionalProperties"] is False
@@ -129,8 +130,10 @@ def test_модель_вызывает_search_methods_и_ответ_строит
     sent = tool_messages(client, 1)
     assert sent[0]["tool_call_id"] == "c1"
     assert "filicheva_chirkina_onr" in sent[0]["content"]
-    # и модели в каждом запросе предлагались оба инструмента
-    assert [t["function"]["name"] for t in client.sent[0]["tools"]] == ["search_methods", "check_age_norm"]
+    # и модели в каждом запросе предлагались все инструменты
+    assert [t["function"]["name"] for t in client.sent[0]["tools"]] == [
+        "search_methods", "check_age_norm", "build_protocol"
+    ]
 
 
 def test_модель_вызывает_check_age_norm_для_вопроса_о_норме():
