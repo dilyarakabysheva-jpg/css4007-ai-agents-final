@@ -6,13 +6,10 @@ from pydantic import ValidationError
 from .agent import Agent, MissingDataError
 from .llm import LLMError
 from .methods import MethodDatabase, MethodDatabaseError, search_methods
+from .protocol import format_age
 from .schemas import AREA_NAMES_RU
 
 DISCLAIMER = "Это не диагноз. Решение принимает специалист."
-
-
-def format_age(months):
-    return f"{months // 12} г. {months % 12} мес. ({months} мес.)"
 
 
 def run_advice(request):
@@ -43,12 +40,19 @@ def run_advice(request):
         for item in advice.missing_info:
             print(f"  - {item}")
 
+    if agent.registry.last_protocol:
+        print("\n" + "=" * 60)
+        print(agent.registry.last_protocol)
+        print("=" * 60)
+
     print("\nВызовы инструментов:")
     if not state.tool_calls:
         print("  нет (модель ответила без инструментов)")
     for call in state.tool_calls:
         status = "ok" if call["ok"] else "ошибка"
         print(f"  - {call['name']}({call['arguments']}) -> {status}")
+    if state.tool_calls:
+        print(f"Журнал: {agent.registry.log_path} (run_id={agent.registry.run_id})")
 
 
 def run_profile(request):

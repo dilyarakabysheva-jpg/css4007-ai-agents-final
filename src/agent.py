@@ -16,7 +16,8 @@ SYSTEM_PROMPT = (
     "направления и методики обследования и объясняешь, что каждое из них проверяет.\n"
     "У тебя есть инструменты:\n"
     "- search_methods: методики из локальной базы по возрасту (в месяцах) и направлению;\n"
-    "- check_age_norm: сравнение числового результата ребёнка с возрастной нормой.\n"
+    "- check_age_norm: сравнение числового результата ребёнка с возрастной нормой;\n"
+    "- build_protocol: черновик протокола обследования из уже найденных методик.\n"
     "Правила:\n"
     "1. Называй ТОЛЬКО методики, которые вернул search_methods в этом разговоре. "
     "Никаких методик из своей памяти (GFTA, PPVT и т.п.).\n"
@@ -24,6 +25,8 @@ SYSTEM_PROMPT = (
     "3. На общие вопросы (определения, термины) отвечай сразу, без инструментов.\n"
     "4. Если инструмент вернул error или пустой список, честно скажи об этом.\n"
     "5. Если не хватает данных (например, возраста), не угадывай: перечисли их в missing_info.\n"
+    "6. Протокол собирай только build_protocol и только из id, которые вернул search_methods. "
+    "Не пересказывай протокол целиком в summary: специалист увидит его отдельно.\n"
     "Возраст переводи в месяцы: 4 года 2 месяца = 50.\n"
     "Итоговый ответ — только объект JSON с полями: "
     "summary (строка), recommended_areas (массив строк), "
@@ -82,7 +85,6 @@ class AgentState:
             {"role": "user", "content": request},
         ]
         self.tool_calls = []  # журнал: [{"name", "arguments", "ok"}]
-        self.returned_method_ids = set()  # id, которые реально пришли из search_methods
         self.step = 0
 
 
@@ -102,6 +104,8 @@ class Agent:
             raise ValueError("Пустой запрос")
         state = AgentState(request.strip())
         self.last_state = state
+        # новый контекст: методики, подтверждённые в прошлом запросе, здесь не считаются
+        self.registry.start_run()
         while state.step < Config.max_steps:
             state.step += 1
             logger.info("шаг %s из %s", state.step, Config.max_steps)
@@ -113,7 +117,7 @@ class Agent:
                 continue
 
             advice = self.parse(message.content)
-            ungrounded = [m for m in advice.methods if m not in state.returned_method_ids]
+            ungrounded = [m for m in advice.methods if m not in self.registry.confirmed_method_ids]
             if ungrounded:
                 logger.warning("модель назвала методики не из инструмента: %s", ungrounded)
                 state.messages.append({"role": "assistant", "content": message.content})
@@ -144,9 +148,7 @@ class Agent:
             ],
         })
         for call in message.tool_calls:
-            result = self.registry.execute(call.function.name, call.function.arguments)
-            if call.function.name == "search_methods":
-                state.returned_method_ids.update(m["id"] for m in result.get("methods", []))
+            result = self.registry.execute(call.function.name, call.function.arguments, step=state.step)
             state.tool_calls.append({
                 "name": call.function.name,
                 "arguments": call.function.arguments,
