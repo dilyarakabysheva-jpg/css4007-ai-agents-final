@@ -112,6 +112,24 @@ class NormQuery(BaseModel):
     score: int = Field(ge=0, le=20000)
 
 
+class ProtocolRequest(BaseModel):
+    """Аргументы build_protocol. Методики передаются только по id."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    age_months: int = Field(ge=MIN_AGE_MONTHS, le=MAX_AGE_MONTHS)
+    concerns: list[str] = Field(min_length=1, max_length=10)
+    method_ids: list[str] = Field(min_length=1, max_length=10)
+
+    @field_validator("concerns", "method_ids")
+    @classmethod
+    def clean_items(cls, value):
+        items = list(dict.fromkeys(item.strip() for item in value if item.strip()))
+        if not items:
+            raise ValueError("список не может быть пустым")
+        return items
+
+
 class AssessmentAdvice(BaseModel):
     """Итоговый ответ агента в строгой форме.
 

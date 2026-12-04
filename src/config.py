@@ -10,6 +10,7 @@ class Config:
     base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
     model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
     max_steps = int(os.getenv("AGENT_MAX_STEPS", "8"))
+    tool_log_path = os.getenv("TOOL_LOG_PATH", "logs/tool_calls.log")
 
     @classmethod
     def validate(cls):

@@ -1,22 +1,34 @@
-"""Инструменты, которые модель может вызвать сама (неделя 13).
+"""Инструменты, которые модель может вызвать сама.
 
 Модель видит только JSON-схемы из TOOL_SPECS. Какой инструмент вызвать
 и вызывать ли вообще, решает модель: здесь нет ни одного if по тексту запроса.
 ToolRegistry.execute никогда не бросает исключение наружу: любая ошибка
 превращается в {"error": ...}, который возвращается модели, чтобы она
 честно сообщила о ней, а не придумала результат.
+
+Неделя 14: третий инструмент build_protocol, контекст запуска
+(какие методики подтверждены search_methods именно в этом запросе)
+и журнал каждого вызова в logs/tool_calls.log.
 """
 
 import json
 import logging
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 
 from pydantic import ValidationError
 
+from .config import Config
 from .methods import MethodDatabase, MethodDatabaseError, search_methods
 from .norms import NormDatabase, NormDatabaseError, check_age_norm
-from .schemas import MethodQuery, NormQuery
+from .protocol import build_protocol_text
+from .schemas import MethodQuery, NormQuery, ProtocolRequest
 
 logger = logging.getLogger(__name__)
+
+MAX_LOGGED_ARGUMENTS = 2000
 
 
 def _parameters(model):
@@ -56,24 +68,48 @@ TOOL_SPECS = [
             "parameters": _parameters(NormQuery),
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "build_protocol",
+            "description": (
+                "Собирает черновик протокола обследования для специалиста. Вызывай, только когда "
+                "специалист просит протокол, бланк или план обследования, и только ПОСЛЕ search_methods: "
+                "method_ids — это id из результатов search_methods в этом разговоре. "
+                "Результаты check_age_norm для этого возраста попадут в протокол сами."
+            ),
+            "parameters": _parameters(ProtocolRequest),
+        },
+    },
 ]
 
 
 class ToolRegistry:
-    def __init__(self, method_db=None, norm_db=None):
+    def __init__(self, method_db=None, norm_db=None, log_path=None):
         self.method_db = method_db or MethodDatabase()
         self.norm_db = norm_db or NormDatabase()
+        self.log_path = Path(log_path) if log_path else Path(Config.tool_log_path)
         self._handlers = {
             "search_methods": self._search_methods,
             "check_age_norm": self._check_age_norm,
+            "build_protocol": self._build_protocol,
         }
+        self.start_run()
 
     @property
     def specs(self):
         return TOOL_SPECS
 
-    def execute(self, name, arguments):
+    def start_run(self, run_id=None):
+        """Сбрасывает контекст: подтверждённые методики не переносятся между запросами."""
+        self.run_id = run_id or uuid.uuid4().hex[:8]
+        self.confirmed_method_ids = set()
+        self.norm_results = []
+        self.last_protocol = None
+
+    def execute(self, name, arguments, step=None):
         """Выполняет вызов модели. arguments — JSON-строка, как её прислала модель."""
+        started = time.monotonic()
         handler = self._handlers.get(name)
         if handler is None:
             result = {"error": f"Неизвестный инструмент: {name}"}
@@ -87,12 +123,19 @@ class ToolRegistry:
                 result = {"error": f"Неверные аргументы для {name}: {_short(error)}"}
             except (MethodDatabaseError, NormDatabaseError) as error:
                 result = {"error": f"Источник данных недоступен: {error}"}
-        logger.info("tool %s(%s) -> %s", name, arguments, "error" if "error" in result else "ok")
+            except Exception as error:  # noqa: BLE001 — ошибка в коде инструмента не должна ронять агента
+                logger.exception("инструмент %s упал", name)
+                result = {"error": f"Внутренняя ошибка инструмента {name}: {type(error).__name__}"}
+        duration_ms = round((time.monotonic() - started) * 1000)
+        self._write_log(name, arguments, result, step, duration_ms)
         return result
+
+    # --- инструменты ---
 
     def _search_methods(self, args):
         query = MethodQuery.model_validate(args)
         found = search_methods(query.age_months, query.area, db=self.method_db)
+        self.confirmed_method_ids.update(m.id for m in found)
         if not found:
             return {
                 "methods": [],
@@ -113,7 +156,60 @@ class ToolRegistry:
 
     def _check_age_norm(self, args):
         query = NormQuery.model_validate(args)
-        return check_age_norm(query.age_months, query.measure, query.score, db=self.norm_db)
+        result = check_age_norm(query.age_months, query.measure, query.score, db=self.norm_db)
+        if result.get("available"):
+            self.norm_results.append(result)
+        return result
+
+    def _build_protocol(self, args):
+        request = ProtocolRequest.model_validate(args)
+
+        unknown = [i for i in request.method_ids if self.method_db.get(i) is None]
+        if unknown:
+            return {"error": "В базе нет методик с такими id: " + ", ".join(unknown)}
+
+        unconfirmed = [i for i in request.method_ids if i not in self.confirmed_method_ids]
+        if unconfirmed:
+            return {
+                "error": (
+                    "Эти методики не подтверждены search_methods в этом запросе: "
+                    + ", ".join(unconfirmed)
+                    + ". Сначала вызови search_methods."
+                )
+            }
+
+        methods = [self.method_db.get(i) for i in request.method_ids]
+        wrong_age = [m.id for m in methods if not m.fits_age(request.age_months)]
+        if wrong_age:
+            return {"error": "Методики не подходят по возрасту: " + ", ".join(wrong_age)}
+
+        norms = [n for n in self.norm_results if n["age_months"] == request.age_months]
+        text = build_protocol_text(request.age_months, request.concerns, methods, norms)
+        self.last_protocol = text
+        return {"protocol": text, "method_ids": request.method_ids}
+
+    # --- журнал ---
+
+    def _write_log(self, name, arguments, result, step, duration_ms):
+        raw = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
+        record = {
+            "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "run_id": self.run_id,
+            "step": step,
+            "tool": name,
+            "arguments": raw[:MAX_LOGGED_ARGUMENTS],
+            "ok": "error" not in result,
+            "error": result.get("error"),
+            "duration_ms": duration_ms,
+        }
+        logger.info("tool %s(%s) -> %s", name, record["arguments"], "ok" if record["ok"] else "error")
+        try:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.log_path.open("a", encoding="utf-8") as log:
+                log.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as error:
+            # журнал не должен ломать ответ специалисту
+            logger.warning("не удалось записать журнал инструментов %s: %s", self.log_path, error)
 
 
 def _short(error):
