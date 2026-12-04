@@ -5,7 +5,7 @@ from typing import get_args
 
 from .age import parse_age_months
 from .config import Config
-from .llm import LLMClient, LLMError
+from .llm import LLMClient, LLMError, ToolCallRejected
 from .schemas import Area, AssessmentAdvice, ChildProfile, ProfileExtraction
 from .tools import ToolRegistry
 
@@ -28,7 +28,9 @@ SYSTEM_PROMPT = (
     "6. Протокол собирай только build_protocol и только из id, которые вернул search_methods. "
     "Не пересказывай протокол целиком в summary: специалист увидит его отдельно.\n"
     "Возраст переводи в месяцы: 4 года 2 месяца = 50.\n"
-    "Итоговый ответ — только объект JSON с полями: "
+    "Итоговый ответ — обычное текстовое сообщение, НЕ вызов инструмента. "
+    "Инструментов с другими именами (например, JSON) не существует. "
+    "Сообщение содержит только объект JSON с полями: "
     "summary (строка), recommended_areas (массив строк), "
     "methods (массив id методик из результатов search_methods), "
     "next_steps (массив строк), missing_info (массив строк)."
@@ -75,6 +77,13 @@ def extract_json(content):
     return data
 
 
+TOOL_REJECTED_HINT = (
+    "Твой последний ответ был вызовом несуществующего инструмента. "
+    "Доступны только search_methods, check_age_norm и build_protocol. "
+    "Итоговый ответ напиши обычным текстовым сообщением: только объект JSON."
+)
+
+
 class AgentState:
     """Состояние одного запуска: история сообщений, журнал вызовов инструментов, шаги."""
 
@@ -109,18 +118,25 @@ class Agent:
         while state.step < Config.max_steps:
             state.step += 1
             logger.info("шаг %s из %s", state.step, Config.max_steps)
-            response = self.client.chat(state.messages, tools=self.registry.specs)
-            message = response.choices[0].message
+            try:
+                response = self.client.chat(state.messages, tools=self.registry.specs)
+            except ToolCallRejected as error:
+                content = self._salvage(error.failed_generation)
+                if content is None:
+                    state.messages.append({"role": "user", "content": TOOL_REJECTED_HINT})
+                    continue
+            else:
+                message = response.choices[0].message
+                if getattr(message, "tool_calls", None):
+                    self._run_tools(state, message)
+                    continue
+                content = message.content
 
-            if getattr(message, "tool_calls", None):
-                self._run_tools(state, message)
-                continue
-
-            advice = self.parse(message.content)
+            advice = self.parse(content)
             ungrounded = [m for m in advice.methods if m not in self.registry.confirmed_method_ids]
             if ungrounded:
                 logger.warning("модель назвала методики не из инструмента: %s", ungrounded)
-                state.messages.append({"role": "assistant", "content": message.content})
+                state.messages.append({"role": "assistant", "content": content})
                 state.messages.append({
                     "role": "user",
                     "content": (
@@ -202,6 +218,30 @@ class Agent:
             concerns=extraction.concerns,
             areas=extraction.areas,
         )
+
+    @staticmethod
+    def _salvage(failed_generation):
+        """Если отклонённый «вызов инструмента» на самом деле итоговый ответ, достаёт его.
+
+        Возвращает JSON-строку ответа или None, если спасать нечего.
+        Дальше ответ проходит обычную проверку схемы и проверку методик.
+        """
+        if not failed_generation:
+            return None
+        try:
+            data = extract_json(failed_generation)
+        except LLMError:
+            return None
+        arguments = data.get("arguments", data.get("parameters", data))
+        if isinstance(arguments, str):
+            try:
+                arguments = extract_json(arguments)
+            except LLMError:
+                return None
+        if not isinstance(arguments, dict) or "summary" not in arguments:
+            return None
+        logger.warning("итоговый ответ пришёл как вызов несуществующего инструмента, принят после проверки")
+        return json.dumps(arguments, ensure_ascii=False)
 
     @staticmethod
     def parse(content):
