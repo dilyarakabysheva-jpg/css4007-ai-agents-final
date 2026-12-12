@@ -199,3 +199,34 @@ def test_лимит_шагов_объясняется_специалисту(mon
     assert "лимит шагов (2)" in message
     assert "search_methods" in message
     assert "Уточните запрос" in message
+
+
+# --- живой запуск 12 декабря: Groq отвечал 429, паузы 1 и 2 с были слишком короткими ---
+
+def rate_limited(retry_after):
+    from openai import RateLimitError
+
+    error = sdk_error(RateLimitError, "Error code: 429")
+    error.response = SimpleNamespace(headers={"retry-after": retry_after})
+    return error
+
+
+def test_пауза_берётся_из_retry_after(monkeypatch):
+    pauses = []
+    monkeypatch.setattr("src.llm.time.sleep", pauses.append)
+    monkeypatch.setattr(Config, "llm_retries", 2)
+    monkeypatch.setattr(Config, "llm_max_wait", 30.0)
+    ok = final()
+    client, calls = fake_llm(rate_limited("7"), rate_limited("12.5"), ok)
+    assert client.chat([{"role": "user", "content": "x"}]) is ok
+    assert pauses == [7.0, 12.5]
+
+
+def test_слишком_долгое_ожидание_ограничено(monkeypatch):
+    pauses = []
+    monkeypatch.setattr("src.llm.time.sleep", pauses.append)
+    monkeypatch.setattr(Config, "llm_retries", 1)
+    monkeypatch.setattr(Config, "llm_max_wait", 30.0)
+    client, _ = fake_llm(rate_limited("600"), final())
+    client.chat([{"role": "user", "content": "x"}])
+    assert pauses == [30.0]
