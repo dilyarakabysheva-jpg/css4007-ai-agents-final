@@ -1,4 +1,5 @@
 import logging
+import time
 
 from openai import APIConnectionError, APIError, BadRequestError, OpenAI, RateLimitError
 
@@ -24,6 +25,14 @@ class ToolCallRejected(LLMError):
         self.failed_generation = failed_generation
 
 
+class _Retryable(Exception):
+    """Внутренний маркер: временный сбой, запрос стоит повторить."""
+
+    def __init__(self, user_message):
+        super().__init__(user_message)
+        self.user_message = user_message
+
+
 def tool_failure_details(body):
     """Достаёт (code, failed_generation) из тела ошибки Groq в любом из двух видов."""
     if not isinstance(body, dict):
@@ -35,9 +44,30 @@ def tool_failure_details(body):
 class LLMClient:
     def __init__(self):
         Config.validate()
-        self._client = OpenAI(api_key=Config.api_key, base_url=Config.base_url)
+        # Встроенные скрытые повторы SDK выключены: повторяем сами, явно и с записью в лог.
+        self._client = OpenAI(
+            api_key=Config.api_key,
+            base_url=Config.base_url,
+            timeout=Config.llm_timeout,
+            max_retries=0,
+        )
 
     def chat(self, messages, tools=None):
+        """Запрос к модели. Сбой связи и лимит запросов повторяются Config.llm_retries раз
+        с растущей паузой; ошибки запроса (400) не повторяются: повтор их не исправит."""
+        attempts = Config.llm_retries + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._chat_once(messages, tools)
+            except _Retryable as error:
+                if attempt == attempts:
+                    raise LLMError(error.user_message) from error.__cause__
+                pause = Config.llm_backoff * 2 ** (attempt - 1)
+                logger.warning("%s, повтор %s из %s через %.1f с",
+                               error.user_message, attempt, attempts - 1, pause)
+                time.sleep(pause)
+
+    def _chat_once(self, messages, tools):
         payload = {
             "model": Config.model,
             "messages": messages,
@@ -55,8 +85,8 @@ class LLMClient:
                 raise ToolCallRejected("Модель вызвала несуществующий инструмент", failed_generation) from error
             raise LLMError(f"Ошибка API: {error}") from error
         except RateLimitError as error:
-            raise LLMError("Лимит запросов исчерпан, попробуй позже") from error
+            raise _Retryable("Лимит запросов исчерпан, попробуй позже") from error
         except APIConnectionError as error:
-            raise LLMError("Нет связи с провайдером LLM") from error
+            raise _Retryable("Нет связи с провайдером LLM") from error
         except APIError as error:
             raise LLMError(f"Ошибка API: {error}") from error

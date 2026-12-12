@@ -3,7 +3,8 @@ import sys
 
 from pydantic import ValidationError
 
-from .agent import Agent, MissingDataError
+from .agent import AgeOutOfRangeError, Agent, MissingDataError
+from .config import Config
 from .llm import LLMError
 from .methods import MethodDatabase, MethodDatabaseError, search_methods
 from .protocol import format_age
@@ -22,7 +23,7 @@ def run_advice(request):
     if advice.recommended_areas:
         print("\nНаправления обследования:")
         for area in advice.recommended_areas:
-            print(f"  - {area}")
+            print(f"  - {AREA_NAMES_RU.get(area, area)}")
     if advice.methods:
         # Названия берутся из базы по id, а не из текста модели.
         db = MethodDatabase()
@@ -78,7 +79,9 @@ def run_profile(request):
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    # По умолчанию только предупреждения; подробный ход работы: LOG_LEVEL=INFO
+    logging.basicConfig(level=getattr(logging, Config.log_level, logging.WARNING),
+                        format="%(levelname)s %(message)s")
     args = sys.argv[1:]
     profile_mode = bool(args) and args[0] == "--profile"
     if profile_mode:
@@ -94,6 +97,9 @@ def main():
             run_profile(request)
         else:
             run_advice(request)
+    except AgeOutOfRangeError as error:
+        print(f"{error}.")
+        return 1
     except MissingDataError as error:
         print(f"{error}. Дополните описание и повторите запрос.")
         return 1
