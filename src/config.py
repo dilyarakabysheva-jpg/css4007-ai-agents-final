@@ -14,6 +14,7 @@ class Config:
     llm_timeout = float(os.getenv("LLM_TIMEOUT", "60"))
     llm_retries = int(os.getenv("LLM_RETRIES", "2"))
     llm_backoff = float(os.getenv("LLM_BACKOFF", "1.0"))
+    llm_max_wait = float(os.getenv("LLM_MAX_WAIT", "30"))
     log_level = os.getenv("LOG_LEVEL", "WARNING").upper()
 
     @classmethod

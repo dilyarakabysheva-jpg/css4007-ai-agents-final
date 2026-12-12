@@ -28,9 +28,20 @@ class ToolCallRejected(LLMError):
 class _Retryable(Exception):
     """Внутренний маркер: временный сбой, запрос стоит повторить."""
 
-    def __init__(self, user_message):
+    def __init__(self, user_message, wait=None):
         super().__init__(user_message)
         self.user_message = user_message
+        self.wait = wait  # сколько просит подождать провайдер (Retry-After), секунд
+
+
+def retry_after_seconds(error):
+    """Читает заголовок Retry-After из ответа 429. Groq присылает его при лимите токенов в минуту."""
+    headers = getattr(getattr(error, "response", None), "headers", None) or {}
+    value = headers.get("retry-after") or headers.get("Retry-After")
+    try:
+        return max(0.0, float(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def tool_failure_details(body):
@@ -63,6 +74,9 @@ class LLMClient:
                 if attempt == attempts:
                     raise LLMError(error.user_message) from error.__cause__
                 pause = Config.llm_backoff * 2 ** (attempt - 1)
+                if error.wait is not None:
+                    # провайдер сам сказал, сколько ждать; больше llm_max_wait не ждём
+                    pause = max(pause, min(error.wait, Config.llm_max_wait))
                 logger.warning("%s, повтор %s из %s через %.1f с",
                                error.user_message, attempt, attempts - 1, pause)
                 time.sleep(pause)
@@ -85,7 +99,9 @@ class LLMClient:
                 raise ToolCallRejected("Модель вызвала несуществующий инструмент", failed_generation) from error
             raise LLMError(f"Ошибка API: {error}") from error
         except RateLimitError as error:
-            raise _Retryable("Лимит запросов исчерпан, попробуй позже") from error
+            raise _Retryable(
+                "Лимит запросов исчерпан, попробуй позже", wait=retry_after_seconds(error)
+            ) from error
         except APIConnectionError as error:
             raise _Retryable("Нет связи с провайдером LLM") from error
         except APIError as error:
