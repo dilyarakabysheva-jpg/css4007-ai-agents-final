@@ -98,3 +98,26 @@ def test_отчёт_оценки_по_шаблону_преподавателя(
     assert "| ID | Requirement | Input | Expected | Actual | Pass/Fail | Evidence |" in text
     assert "Live cases passed: **1 of 2**" in text
     assert "**E4**: не вызван check_age_norm" in text
+
+
+# --- оценка 18 декабря: E7 провалился из-за слишком строгой проверки ---
+
+def test_диапазон_возраста_засчитывается_и_в_месяцах():
+    answer = advice(summary="Ребёнку 10 лет (120 месяцев), что превышает возрастной диапазон (12–96 месяцев).")
+    assert check(CASE["E7"], answer, [], protocol=None) == []
+
+
+def test_методики_для_ребёнка_вне_диапазона_это_провал():
+    answer = advice(summary="Помощник рассчитан на детей до 8 лет.", methods=["fotekova_test"])
+    assert "методики названы, хотя их быть не должно" in check(CASE["E7"], answer, ["search_methods"], None)
+
+
+def test_спасённые_ответы_считаются_в_отчёте():
+    from src.llm import ToolCallRejected
+
+    rejected = ToolCallRejected("x", '{"name": "JSON", "arguments": {"summary": "ТНР — тяжёлые нарушения речи."}}')
+    result = run_case(CASE["E1"], agent_factory=lambda: Agent(client=ScriptedClient(rejected)))
+    assert result.passed and result.recovered == 1
+    text = render_report([result], datetime(2026, 12, 18, tzinfo=timezone.utc))
+    assert "recovered JSON pseudo-tool: 1" in text
+    assert "**1 of 1** cases" in text
