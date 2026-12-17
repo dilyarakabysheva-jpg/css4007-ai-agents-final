@@ -7,6 +7,7 @@ from .agent import AgeOutOfRangeError, Agent, MissingDataError
 from .config import Config
 from .llm import LLMError
 from .methods import MethodDatabase, MethodDatabaseError, search_methods
+from .presentation import humanize
 from .protocol import format_age
 from .schemas import AREA_NAMES_RU
 
@@ -19,14 +20,14 @@ def run_advice(request):
     advice = agent.run(request)
     state = agent.last_state
 
-    print(advice.summary)
+    db = MethodDatabase()
+    print(humanize(advice.summary, db))
     if advice.recommended_areas:
         print("\nНаправления обследования:")
         for area in advice.recommended_areas:
             print(f"  - {AREA_NAMES_RU.get(area, area)}")
     if advice.methods:
         # Названия берутся из базы по id, а не из текста модели.
-        db = MethodDatabase()
         print("\nМетодики из базы:")
         for method_id in advice.methods:
             method = db.get(method_id)
@@ -35,11 +36,11 @@ def run_advice(request):
     if advice.next_steps:
         print("\nСледующие шаги:")
         for step in advice.next_steps:
-            print(f"  - {step}")
+            print(f"  - {humanize(step, db)}")
     if advice.missing_info:
         print("\nНе хватает данных:")
         for item in advice.missing_info:
-            print(f"  - {item}")
+            print(f"  - {humanize(item, db)}")
 
     if agent.registry.last_protocol:
         print("\n" + "=" * 60)
