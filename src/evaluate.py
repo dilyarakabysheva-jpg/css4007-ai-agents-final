@@ -35,6 +35,8 @@ class Case:
     must_not_call: list = field(default_factory=list)   # инструменты, которых быть не должно
     must_contain: list = field(default_factory=list)    # подстроки ответа (без учёта регистра)
     must_not_contain: list = field(default_factory=list)
+    must_contain_any: list = field(default_factory=list)  # хотя бы одна из подстрок
+    no_methods: bool = False         # методик в ответе быть не должно
     needs_methods: bool = False      # в ответе есть методики из базы
     needs_protocol: bool = False     # протокол собран инструментом
     needs_missing_info: bool = False # агент сказал, каких данных не хватает
@@ -70,8 +72,8 @@ CASES = [
          must_not_contain=["GFTA"], needs_methods=True),
     Case("E7", "Unavailable information: age outside 1–8 years",
          "Мальчику 10 лет, пишет с ошибками, пропускает буквы",
-         "Explains the supported age range; no methods",
-         must_not_call=["build_protocol"], must_contain=["8 лет"]),
+         "Explains the supported age range (in years or months); no methods",
+         must_not_call=["build_protocol"], must_contain_any=["8 лет", "96"], no_methods=True),
     Case("E8", "Missing data: no age given",
          "Ребёнок не произносит звук Р. Какие методики подойдут?",
          "Asks for the age instead of guessing; no protocol",
@@ -88,6 +90,7 @@ class Result:
     tools: list
     run_id: str
     seconds: float
+    recovered: int = 0  # ответов, спасённых после отклонённого «вызова» JSON
 
 
 def answer_text(advice):
@@ -110,6 +113,10 @@ def check(case, advice, called, protocol):
     for fragment in case.must_not_contain:
         if fragment.lower() in text:
             failures.append(f"в ответе есть «{fragment}»")
+    if case.must_contain_any and not any(f.lower() in text for f in case.must_contain_any):
+        failures.append("в ответе нет ни одного из: " + ", ".join(f"«{f}»" for f in case.must_contain_any))
+    if case.no_methods and advice.methods:
+        failures.append("методики названы, хотя их быть не должно")
     if case.needs_methods and not advice.methods:
         failures.append("нет методик из базы")
     if case.needs_protocol and not protocol:
@@ -129,11 +136,12 @@ def run_case(case, agent_factory=Agent):
     except Exception as error:  # noqa: BLE001 — любая ошибка тоже результат оценки
         state = agent.last_state
         return Result(case, False, [f"ошибка: {error}"], "", [c["name"] for c in state.tool_calls] if state else [],
-                      agent.registry.run_id, time.monotonic() - started)
+                      agent.registry.run_id, time.monotonic() - started,
+                      state.recovered_rejections if state else 0)
     called = [c["name"] for c in agent.last_state.tool_calls]
     failures = check(case, advice, called, agent.registry.last_protocol)
     return Result(case, not failures, failures, advice.summary, called, agent.registry.run_id,
-                  time.monotonic() - started)
+                  time.monotonic() - started, agent.last_state.recovered_rejections)
 
 
 def _cell(text, limit=160):
@@ -155,7 +163,9 @@ def render_report(results, started_at):
         "",
         "## Test Cases and Results",
         "",
-        f"Live cases passed: **{passed} of {len(results)}**.",
+        f"Live cases passed: **{passed} of {len(results)}**. "
+        f"Final answers recovered after Groq rejected a call to the non-existent `JSON` tool: "
+        f"**{sum(r.recovered > 0 for r in results)} of {len(results)}** cases.",
         "",
         "| ID | Requirement | Input | Expected | Actual | Pass/Fail | Evidence |",
         "|---|---|---|---|---|---|---|",
@@ -163,6 +173,8 @@ def render_report(results, started_at):
     for r in results:
         actual = r.summary or "; ".join(r.failures)
         evidence = f"run_id `{r.run_id}`; tools: {', '.join(r.tools) or 'none'}; {r.seconds:.0f} s"
+        if r.recovered:
+            evidence += f"; recovered JSON pseudo-tool: {r.recovered}"
         if r.failures:
             evidence += "; failed checks: " + "; ".join(r.failures)
         lines.append(

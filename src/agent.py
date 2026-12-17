@@ -128,6 +128,7 @@ class AgentState:
             {"role": "user", "content": wrap_request(request)},
         ]
         self.tool_calls = []  # журнал: [{"name", "arguments", "ok"}]
+        self.recovered_rejections = 0  # сколько раз Groq отклонил «вызов» JSON и ответ был спасён
         self.step = 0
 
 
@@ -156,6 +157,8 @@ class Agent:
                 response = self.client.chat(state.messages, tools=self.registry.specs)
             except ToolCallRejected as error:
                 content = self._salvage(error.failed_generation)
+                if content is not None:
+                    state.recovered_rejections += 1
                 if content is None:
                     state.messages.append({"role": "user", "content": TOOL_REJECTED_HINT})
                     continue
