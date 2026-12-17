@@ -1,3 +1,93 @@
+# Speech Therapy Assessment Assistant
+
+**CSS 4007 final project · Level C (tool-using agent) · Python · `openai/gpt-oss-120b` on Groq**
+
+A speech therapist describes a child in free text. The agent decides for itself whether to search a curated database of Russian-language assessment methods, compare a vocabulary count with age norms, build a draft assessment protocol, or answer directly. It names only methods that come from the database, never makes a diagnosis, and says which data is missing.
+
+A general chatbot asked about a 4-year-old who does not produce /r/ and /l/ recommended GFTA-2 and PPVT-4: English-language tests that are not used in Kazakhstani practice. Here that is impossible by construction, because the model can only cite method ids that `search_methods` returned in the same request.
+
+> The original course instructions from the instructor's repository follow below this project section.
+
+## Setup
+
+Requirements: Python 3.10+, a Groq API key (free tier is enough), and Node.js 22 for the course checks.
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env          # then put your key after LLM_API_KEY=
+python -m pytest -q           # 82 tests, no API key needed
+```
+
+In GitHub Codespaces the key can also be stored as the Codespaces secret `LLM_API_KEY`.
+
+## Usage
+
+```bash
+python -m src.cli "Мальчик 4 года 2 месяца, не произносит Р и Л, словарь бедный"
+python -m src.cli "Девочка 5 лет, активный словарь 1200 слов. Это норма? Составь протокол обследования."
+python -m src.cli "Что такое ТНР?"
+python -m src.cli --profile "Мальчик 4 года 2 месяца, не произносит Р и Л"   # week 12 mode: profile + methods
+LOG_LEVEL=INFO python -m src.cli "..."                                        # show every step
+python -m src.evaluate                                                         # live evaluation, writes reports/evaluation-report.md
+```
+
+After each answer the CLI prints the methods (titles from the database, not from the model's text), the protocol if one was built, the list of tool calls and the `run_id` in the log.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LLM_API_KEY` | — | provider key (required) |
+| `LLM_MODEL` | `openai/gpt-oss-120b` | model name |
+| `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | any OpenAI-compatible endpoint |
+| `AGENT_MAX_STEPS` | `8` | step limit of the agent loop |
+| `LLM_TIMEOUT` / `LLM_RETRIES` / `LLM_MAX_WAIT` | `60` / `2` / `30` | timeout, retries on connection errors and 429, longest wait for `Retry-After` |
+| `TOOL_LOG_PATH` | `logs/tool_calls.log` | JSON-lines log of every tool call |
+| `LOG_LEVEL` | `WARNING` | `INFO` shows each agent step |
+
+## Architecture
+
+```
+specialist request
+      │  wrapped as data: <<<ЗАПРОС … ЗАПРОС>>>
+      ▼
+Agent.run (src/agent.py) ── system prompt + glossary + 3 tool schemas ──► LLM (Groq)
+      ▲                                                                     │
+      │ tool results (JSON, or {"error": …})                    tool_calls or final JSON
+      │                                                                     ▼
+ToolRegistry.execute (src/tools.py) ◄── validated arguments (pydantic, extra fields forbidden)
+   ├─ search_methods  → src/data/methods.json (11 methods)
+   ├─ check_age_norm  → src/data/norms.json (active vocabulary, interpolated)
+   └─ build_protocol  → only methods confirmed by search_methods in this request
+      │
+      ▼
+final answer → schema check → method grounding check → diagnosis check → CLI (src/cli.py)
+```
+
+- **Tool selection by the model.** There is no `if` on the request text: the model gets three schemas with `tool_choice="auto"` and decides.
+- **Grounded answers.** Every method id in the final answer must have been returned by `search_methods` in the same request (`registry.start_run()` resets this per request). Otherwise the answer is sent back for correction. `build_protocol` enforces the same rule itself.
+- **Calculations in code.** Age in months is cross-checked with a regex parser (`src/age.py`), and the comparison with norms is computed by `check_age_norm`, not by the model.
+- **Failures become data.** Invalid arguments, a missing database, a refusal from `build_protocol` or an exception inside a tool all return `{"error": …}` to the model, which reports it. Groq's `tool_use_failed` (the model "calling" a non-existent `JSON` tool) is recovered, and the recovered answer is still checked.
+- **Guardrails** (`src/guardrails.py`): glossary of abbreviations in the prompt, the request passed as delimited data, rejection of answers that assert a diagnosis, a supported age range of 1–8 years, a step limit, and explicit retries with `Retry-After`.
+- **Logs**: `logs/tool_calls.log`, one JSON line per call with `run_id`, step, tool, raw arguments, ok/error and duration.
+
+## Tests and evaluation
+
+- `python -m pytest -q` runs 82 unit tests with a scripted model client, including real `tool_calls` structures, provider errors, injection and diagnosis cases.
+- `python -m src.evaluate` runs 8 live cases (E1–E8) against the real model and writes `reports/evaluation-report.md`.
+- Weekly progress and live-run findings: `reports/week-11.md` … `reports/week-16.md`.
+
+## Limitations
+
+- The method database (11 methods) and the vocabulary norms are small and curated by hand. Age ranges are approximate and should be checked against the printed sources.
+- Only one norm is implemented: active vocabulary.
+- The diagnosis check uses patterns and can miss an unusual wording. The final decision always stays with the specialist.
+- Free-tier Groq limits can cause `429` when many requests are run in a row.
+
+## AI assistance
+
+AI coding assistance (Claude) was used throughout the project: it drafted most of the code, tests and report text from week 12 on, under my direction. I chose the topic and scope, ran every live test, reported the problems it found, reviewed the code and committed it. Details are in each weekly report and in `reports/final-report.md`.
+
+---
+
 # AI Agents — Final Project
 
 **CSS 4007 — Artificial Intelligence · Individual project · Your choice of topic**
