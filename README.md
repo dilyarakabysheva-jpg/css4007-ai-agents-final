@@ -15,7 +15,7 @@ Requirements: Python 3.10+, a Groq API key (free tier is enough), and Node.js 22
 ```bash
 pip install -r requirements.txt
 cp .env.example .env          # then put your key after LLM_API_KEY=
-python -m pytest -q           # 85 tests, no API key needed
+python -m pytest -q           # 86 tests, no API key needed
 ```
 
 In GitHub Codespaces the key can also be stored as the Codespaces secret `LLM_API_KEY`.
@@ -71,7 +71,7 @@ final answer → schema check → method grounding check → diagnosis check →
 
 ## Tests and evaluation
 
-- `python -m pytest -q` runs 85 unit tests with a scripted model client, including real `tool_calls` structures, provider errors, injection and diagnosis cases.
+- `python -m pytest -q` runs 86 unit tests with a scripted model client, including real `tool_calls` structures, provider errors, injection and diagnosis cases.
 - `python -m src.evaluate` runs 8 live cases (E1–E8) against the real model and writes `reports/evaluation-report.md`.
 - Weekly progress and live-run findings: `reports/week-11.md` … `reports/week-16.md`.
 

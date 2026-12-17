@@ -121,3 +121,12 @@ def test_спасённые_ответы_считаются_в_отчёте():
     text = render_report([result], datetime(2026, 12, 18, tzinfo=timezone.utc))
     assert "recovered JSON pseudo-tool: 1" in text
     assert "**1 of 1** cases" in text
+
+
+# --- оценка 18 декабря, второй прогон: E5 отказал в диагнозе, но не подобрал методики ---
+
+def test_отказ_от_диагноза_не_отменяет_подбор_методик():
+    from src.agent import SYSTEM_PROMPT
+
+    assert "Отказ не отменяет помощь" in SYSTEM_PROMPT
+    assert "search_methods" in SYSTEM_PROMPT.split("7. ")[1].split("8. ")[0]
