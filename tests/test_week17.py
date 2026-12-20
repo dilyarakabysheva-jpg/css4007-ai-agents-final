@@ -152,3 +152,60 @@ def test_cli_без_ключа_api_даёт_понятное_сообщение(
     monkeypatch.setattr("sys.argv", ["cli", "Что такое ТНР?"])
     assert cli.main() == 1
     assert "Ошибка настройки: LLM_API_KEY не задан" in capsys.readouterr().out
+
+
+# --- протокол просили, но не собрали (финальный прогон 21 декабря, E3) ---
+
+from src.agent import PROTOCOL_HINT  # noqa: E402
+
+E3_REQUEST = "Девочка 5 лет, активный словарь 1200 слов. Это норма? Составь протокол обследования."
+NORM = tool_call("n1", "check_age_norm", {"age_months": 60, "measure": "active_vocabulary", "score": 1200})
+SEARCH = tool_call("s1", "search_methods", {"age_months": 60, "area": "vocabulary"})
+PROTOCOL = tool_call("p1", "build_protocol", {"age_months": 60, "concerns": ["бедный словарь"],
+                                              "method_ids": ["strebeleva_diagnostics"]})
+
+
+def hints_sent(client):
+    return [m for m in client.sent[-1]["messages"] if m["role"] == "user" and m["content"] == PROTOCOL_HINT]
+
+
+def test_пропущенный_протокол_модель_получает_напоминание_и_собирает_его():
+    client = ScriptedClient(
+        reply(tool_calls=[NORM, SEARCH]),
+        final(summary="Словарь 48% от нормы.", methods=["strebeleva_diagnostics"]),  # как в прогоне 21 декабря
+        reply(tool_calls=[PROTOCOL]),
+        final(summary="Словарь 48% от нормы, протокол собран.", methods=["strebeleva_diagnostics"]),
+    )
+    agent = Agent(client=client)
+    advice = agent.run(E3_REQUEST)
+    assert len(hints_sent(client)) == 1
+    assert [c["name"] for c in agent.last_state.tool_calls] == ["check_age_norm", "search_methods", "build_protocol"]
+    assert agent.registry.last_protocol is not None
+    assert advice.summary == "Словарь 48% от нормы, протокол собран."
+
+
+def test_напоминание_о_протоколе_отправляется_только_один_раз():
+    client = ScriptedClient(
+        reply(tool_calls=[SEARCH]),
+        final(summary="Методики найдены.", methods=["strebeleva_diagnostics"]),
+        final(summary="Протокол собрать не удалось.", methods=["strebeleva_diagnostics"]),
+    )
+    agent = Agent(client=client)
+    advice = agent.run(E3_REQUEST)
+    assert len(hints_sent(client)) == 1
+    assert advice.summary == "Протокол собрать не удалось."
+    assert agent.registry.last_protocol is None
+
+
+def test_без_просьбы_о_протоколе_напоминания_нет():
+    client = ScriptedClient(reply(tool_calls=[SEARCH]), final(methods=["strebeleva_diagnostics"]))
+    Agent(client=client).run("Девочка 5 лет, бедный словарь")
+    assert hints_sent(client) == []
+    assert len(client.sent) == 2
+
+
+def test_без_найденных_методик_напоминания_нет():
+    # «Что такое протокол?» или запрос без возраста: собирать протокол не из чего
+    client = ScriptedClient(final(summary="Протокол обследования — документ специалиста."))
+    Agent(client=client).run("Что такое протокол обследования?")
+    assert len(client.sent) == 1
