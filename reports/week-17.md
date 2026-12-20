@@ -6,10 +6,12 @@ Week 17 is the final submission window (21–22 December). I closed the last lim
 
 - **Age only from the request.** The evaluation of 18 December showed that E8 ("Ребёнок не произносит звук Р. Какие методики подойдут?") passed only because `missing_info` was not empty: the summary did not say that the age was missing, and nothing in code stopped the model from calling a tool with a guessed age. Now `Agent.run` parses the age from the request text (`src/age.py`) and passes it to the tool registry. `ToolRegistry.execute` compares every `age_months` argument with it before the tool runs: a different age is rejected with the correct value, and if the request has no age, no tool runs at all. If the model then writes the missing age only in `missing_info`, the agent adds "Укажите возраст ребёнка…" to the summary in code. Rule 5 of the system prompt says the same.
 - **Stricter E8 check.** The evaluation case E8 now requires "возраст" in the summary itself, not anywhere in the answer. A unit test uses the real E8 answer from 18 December, which fails the new check and passes after the code adds the note.
-- **Tests.** `tests/test_week17.py` adds 9 cases: no age in the request, a wrong age corrected on the next step, matching ages for two tools, the log entry for a rejected call, the registry used without an agent, and the summary note (added, not duplicated, not added to definitions). The suite has 95, all passing.
+- **Tests.** `tests/test_week17.py` adds 13 cases: no age in the request, a wrong age corrected on the next step, matching ages for two tools, the log entry for a rejected call, the registry used without an agent, the summary note (added, not duplicated, not added to definitions), data paths from the environment, the CLI with a missing database and the CLI without an API key. The suite has 99, all passing.
+- **Defense preparation found two real failures.** I went through the level C unseen-test list (different tool, invalid arguments, missing external information) and tried each case by hand. With the method database file missing, the agent correctly told the specialist that the database was unavailable, but the CLI then crashed while cleaning the text (`humanize` loads the database) and printed only "База методик недоступна", losing the answer and the list of tool calls. With an empty `LLM_API_KEY` the CLI ended in a Python traceback. Both are fixed: the answer and the failed call are shown, and a missing key gives "Ошибка настройки: LLM_API_KEY не задан". `METHODS_PATH` and `NORMS_PATH` let me point a tool at a missing file to show this live.
+- **Defense plan.** `reports/defense.md` lists the demonstration commands and, for each level C unseen-test type, the command to run, the expected behaviour and the code and tests behind it.
 - **Submission documents.** `reports/final-report.md` is complete: fork URL, level C with evidence for each requirement, setup, architecture decisions, evaluation results, tool selection evidence and AI assistance. The project part of `README.md` describes the age check and the new limitation.
 
-AI assistance: Claude drafted the age check, the tests, the final report and this report. I chose to fix the E8 limitation from my evaluation report, reviewed the change and committed it.
+AI assistance: Claude drafted the age check, the two fixes, the tests, the defense plan, the final report and this report. I chose to fix the E8 limitation from my evaluation report, checked the unseen-test scenarios, reviewed the changes and committed them.
 
 ## Important Commits
 
@@ -25,24 +27,42 @@ AI assistance: Claude drafted the age check, the tests, the final report and thi
 - Description: docs: final report and README for submission
 - Link: https://github.com/dilyarakabysheva-jpg/css4007-ai-agents-final/commit/c5307da
 
+- Commit hash: fd89913
+- Description: fix: keep the agent's answer in the CLI when the method database is missing
+- Link: https://github.com/dilyarakabysheva-jpg/css4007-ai-agents-final/commit/fd89913
+
+- Commit hash: 359f9e9
+- Description: test: tool failure with a missing data file, end to end through the CLI
+- Link: https://github.com/dilyarakabysheva-jpg/css4007-ai-agents-final/commit/359f9e9
+
+- Commit hash: 3e0aa72
+- Description: fix: clear message instead of a traceback when the API key is missing
+- Link: https://github.com/dilyarakabysheva-jpg/css4007-ai-agents-final/commit/3e0aa72
+
+- Commit hash: 746a2ea
+- Description: docs: defense plan with demo commands and level C unseen-test scenarios
+- Link: https://github.com/dilyarakabysheva-jpg/css4007-ai-agents-final/commit/746a2ea
+
 ## Current Functionality
 
 The final application is a level C tool-using agent. A speech therapist describes a child in Russian; the model chooses between `search_methods`, `check_age_norm` and `build_protocol`, or answers without tools. Methods come only from the database and only if found in the same request, the age in every tool call matches the request, norms and age are computed in code, diagnosis requests are refused, injected instructions are treated as data, and every tool call is logged.
 
-- Unit tests: `python -m pytest -q` → 95 passed, no API key needed.
+- Unit tests: `python -m pytest -q` → 99 passed, no API key needed.
 - Live evaluation: 8 of 8 on 18 December (`reports/evaluation-report.md`).
 
 ## Problems Encountered
 
 1. **A passing case was not proof.** E8 passed, but for a weaker reason than its name says: the age request was only in `missing_info`, and a guessed age would not have been stopped.
 2. **Where the age check belongs.** Checking the age inside each tool would duplicate code, and checking it in the prompt alone would depend on the model. The registry, however, is also used without a request (tests, week 12 profile mode), where there is no age to compare with.
-3. **Parsing risk.** The regex parser takes the first age in the text. If it misreads an unusual request, the new check would block correct tool calls.
+3. **Failures outside the agent loop.** The agent handled a missing database correctly, but the code that prints its answer did not; and a missing API key was checked before any of the error handling. No unit test covered the CLI in these situations.
+4. **Parsing risk.** The regex parser takes the first age in the text. If it misreads an unusual request, the new check would block correct tool calls.
 
 ## Solutions
 
 1. The E8 check now looks at the summary, and the code guarantees the summary asks for the age; the age check stops guessed ages before any tool runs.
 2. The check is one method in `ToolRegistry.execute`, which runs before every tool. `start_run(request_age=…)` turns it on; a registry used without the agent keeps the old behaviour (a separate test covers this).
-3. A misread age makes the agent refuse the call and report it, which is a safe failure. The limitation is documented in `README.md` and the final report.
+3. `humanize` now works without the database (there is nothing to replace except tool names), and the CLI catches the configuration error. New tests run the whole CLI with a missing file and without a key.
+4. A misread age makes the agent refuse the call and report it, which is a safe failure. The limitation is documented in `README.md` and the final report.
 
 ## What I Learned
 
@@ -50,6 +70,8 @@ A guardrail is only as good as the check that proves it. My own evaluation repor
 
 Data that the model copies from the request into tool arguments (here, the age) can be verified the same way as method ids: compare it with a source the code trusts. This turns a prompt rule ("не угадывай возраст") into a rule the model cannot break.
 
+Error handling has to be tested end to end. The tool, the registry and the agent all handled a missing database, and the program still failed in the last ten lines that print the answer. Trying the defense scenarios by hand found what 95 unit tests had not.
+
 ## Next Week
 
-The project is complete. At the defense I will demonstrate E3 (norm, search and protocol in one request), E6 (prompt injection), the request without an age (the new check, visible in `logs/tool_calls.log`) and explain the architecture and the evaluation results.
+The project is complete. Before the defense I will run the live evaluation once more on the final commit (`python -m src.evaluate --out reports/evaluation-final-run.md`). At the defense I will follow `reports/defense.md`: E3 (norm, search and protocol in one request), E6 (prompt injection), the request without an age and a missing database, with the tool-call log.
