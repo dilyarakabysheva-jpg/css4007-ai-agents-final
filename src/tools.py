@@ -9,6 +9,10 @@ ToolRegistry.execute никогда не бросает исключение н�
 Неделя 14: третий инструмент build_protocol, контекст запуска
 (какие методики подтверждены search_methods именно в этом запросе)
 и журнал каждого вызова в logs/tool_calls.log.
+
+Неделя 17: возраст в аргументах сверяется с возрастом из запроса специалиста
+(src/age.py). Если в запросе возраста нет, инструмент с возрастом не выполняется:
+модель не может подобрать методики для угаданного возраста.
 """
 
 import json
@@ -29,6 +33,12 @@ from .schemas import MethodQuery, NormQuery, ProtocolRequest
 logger = logging.getLogger(__name__)
 
 MAX_LOGGED_ARGUMENTS = 2000
+
+AGE_NOT_CHECKED = object()  # реестр без запроса: возраст не с чем сверять
+AGE_MISSING_ERROR = (
+    "В запросе специалиста нет возраста ребёнка. Не угадывай возраст: "
+    "напиши в missing_info, что нужен возраст, и попроси его указать."
+)
 
 
 def _parameters(model):
@@ -100,9 +110,15 @@ class ToolRegistry:
     def specs(self):
         return TOOL_SPECS
 
-    def start_run(self, run_id=None):
-        """Сбрасывает контекст: подтверждённые методики не переносятся между запросами."""
+    def start_run(self, run_id=None, request_age=AGE_NOT_CHECKED):
+        """Сбрасывает контекст: подтверждённые методики не переносятся между запросами.
+
+        request_age — возраст в месяцах, найденный в тексте запроса, или None, если
+        возраста в запросе нет. По умолчанию (AGE_NOT_CHECKED) возраст не сверяется:
+        так реестр можно использовать отдельно от агента.
+        """
         self.run_id = run_id or uuid.uuid4().hex[:8]
+        self.request_age = request_age
         self.confirmed_method_ids = set()
         self.norm_results = []
         self.last_protocol = None
@@ -118,7 +134,7 @@ class ToolRegistry:
                 args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
                 if not isinstance(args, dict):
                     raise ValueError("аргументы должны быть JSON-объектом")
-                result = handler(args)
+                result = self._check_age(args) or handler(args)
             except (json.JSONDecodeError, ValueError, TypeError) as error:
                 result = {"error": f"Неверные аргументы для {name}: {_short(error)}"}
             except (MethodDatabaseError, NormDatabaseError) as error:
@@ -129,6 +145,24 @@ class ToolRegistry:
         duration_ms = round((time.monotonic() - started) * 1000)
         self._write_log(name, arguments, result, step, duration_ms)
         return result
+
+    def _check_age(self, args):
+        """Возраст в аргументах должен прийти из запроса, а не из догадки модели.
+
+        Возвращает {"error": ...} или None, если всё в порядке.
+        """
+        if self.request_age is AGE_NOT_CHECKED or "age_months" not in args:
+            return None
+        if self.request_age is None:
+            return {"error": AGE_MISSING_ERROR}
+        if args["age_months"] != self.request_age:
+            return {
+                "error": (
+                    f"В запросе возраст {self.request_age} мес., а в аргументах {args['age_months']}. "
+                    f"Используй age_months={self.request_age}."
+                )
+            }
+        return None
 
     # --- инструменты ---
 

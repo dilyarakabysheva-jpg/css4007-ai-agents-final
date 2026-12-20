@@ -25,7 +25,8 @@ SYSTEM_PROMPT = (
     "2. Если в запросе есть число и вопрос о норме, используй check_age_norm и не считай сам.\n"
     "3. На общие вопросы (определения, термины) отвечай сразу, без инструментов.\n"
     "4. Если инструмент вернул error или пустой список, честно скажи об этом.\n"
-    "5. Если не хватает данных (например, возраста), не угадывай: перечисли их в missing_info.\n"
+    "5. Если не хватает данных (например, возраста), не угадывай: перечисли их в missing_info "
+    "и скажи об этом в summary. Возраст для инструментов бери только из запроса.\n"
     "6. Протокол собирай только build_protocol и только из id, которые вернул search_methods. "
     "Не пересказывай протокол целиком в summary: специалист увидит его отдельно.\n"
     "7. Если просят поставить диагноз, вежливо откажи: диагноз ставит специалист после обследования "
@@ -119,6 +120,21 @@ TOOL_REJECTED_HINT = (
 )
 
 
+MISSING_AGE_NOTE = "Укажите возраст ребёнка: без него методики и нормы не подбираются."
+
+
+def ensure_missing_age_stated(advice, request_age):
+    """Если возраста в запросе нет и модель записала это только в missing_info,
+    кодом добавляет просьбу указать возраст в summary (ограничение E8 из оценки 18 декабря:
+    специалист читает summary первым и не должен искать причину в конце ответа)."""
+    if request_age is not None:
+        return advice
+    asks_age = any("возраст" in item.lower() for item in advice.missing_info)
+    if asks_age and "возраст" not in advice.summary.lower():
+        advice.summary = f"{advice.summary.rstrip()} {MISSING_AGE_NOTE}"
+    return advice
+
+
 class AgentState:
     """Состояние одного запуска: история сообщений, журнал вызовов инструментов, шаги."""
 
@@ -150,7 +166,9 @@ class Agent:
         state = AgentState(request.strip())
         self.last_state = state
         # новый контекст: методики, подтверждённые в прошлом запросе, здесь не считаются
-        self.registry.start_run()
+        # возраст из текста запроса: с ним сверяются аргументы инструментов (неделя 17)
+        request_age = parse_age_months(state.request)
+        self.registry.start_run(request_age=request_age)
         while state.step < Config.max_steps:
             state.step += 1
             logger.info("шаг %s из %s", state.step, Config.max_steps)
@@ -189,7 +207,7 @@ class Agent:
                 state.messages.append({"role": "assistant", "content": content})
                 state.messages.append({"role": "user", "content": DIAGNOSIS_HINT})
                 continue
-            return advice
+            return ensure_missing_age_stated(advice, request_age)
         used = ", ".join(call["name"] for call in state.tool_calls) or "нет"
         raise StepLimitError(
             f"Агент не уложился в лимит шагов ({Config.max_steps}). Вызванные инструменты: {used}. "
