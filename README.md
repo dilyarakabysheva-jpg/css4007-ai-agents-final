@@ -42,6 +42,7 @@ After each answer the CLI prints the methods (titles from the database, not from
 | `LLM_TIMEOUT` / `LLM_RETRIES` / `LLM_MAX_WAIT` | `60` / `2` / `30` | timeout, retries on connection errors and 429, longest wait for `Retry-After` |
 | `TOOL_LOG_PATH` | `logs/tool_calls.log` | JSON-lines log of every tool call |
 | `LOG_LEVEL` | `WARNING` | `INFO` shows each agent step |
+| `METHODS_PATH` / `NORMS_PATH` | files in `src/data/` | other data files, e.g. a missing file to show a tool failure |
 
 ## Architecture
 

@@ -8,6 +8,7 @@ import json
 import logging
 from pathlib import Path
 
+from .config import Config
 from .schemas import NormQuery
 
 logger = logging.getLogger(__name__)
@@ -24,8 +25,9 @@ class NormDatabaseError(Exception):
 
 
 class NormDatabase:
-    def __init__(self, path=DEFAULT_PATH):
-        self.path = Path(path)
+    def __init__(self, path=None):
+        # явный путь (тесты) > переменная окружения > файл проекта
+        self.path = Path(path or Config.norms_path or DEFAULT_PATH)
         self._data = None
 
     def load(self):

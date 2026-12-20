@@ -16,6 +16,9 @@ class Config:
     llm_backoff = float(os.getenv("LLM_BACKOFF", "1.0"))
     llm_max_wait = float(os.getenv("LLM_MAX_WAIT", "30"))
     log_level = os.getenv("LOG_LEVEL", "WARNING").upper()
+    # другие файлы данных: например, чтобы показать отказ инструмента на защите
+    methods_path = os.getenv("METHODS_PATH")
+    norms_path = os.getenv("NORMS_PATH")
 
     @classmethod
     def validate(cls):
