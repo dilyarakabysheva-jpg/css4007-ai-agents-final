@@ -15,7 +15,7 @@ Requirements: Python 3.10+, a Groq API key (free tier is enough), and Node.js 22
 ```bash
 pip install -r requirements.txt
 cp .env.example .env          # then put your key after LLM_API_KEY=
-python -m pytest -q           # 86 tests, no API key needed
+python -m pytest -q           # 95 tests, no API key needed
 ```
 
 In GitHub Codespaces the key can also be stored as the Codespaces secret `LLM_API_KEY`.
@@ -65,21 +65,23 @@ final answer → schema check → method grounding check → diagnosis check →
 - **Tool selection by the model.** There is no `if` on the request text: the model gets three schemas with `tool_choice="auto"` and decides.
 - **Grounded answers.** Every method id in the final answer must have been returned by `search_methods` in the same request (`registry.start_run()` resets this per request). Otherwise the answer is sent back for correction. `build_protocol` enforces the same rule itself.
 - **Calculations in code.** Age in months is cross-checked with a regex parser (`src/age.py`), and the comparison with norms is computed by `check_age_norm`, not by the model.
+- **Age only from the request.** Every tool argument `age_months` is compared with the age parsed from the specialist's text. A different age is rejected, and if the request has no age at all, no tool runs with a guessed one; the agent then asks for the age in its summary.
 - **Failures become data.** Invalid arguments, a missing database, a refusal from `build_protocol` or an exception inside a tool all return `{"error": …}` to the model, which reports it. Groq's `tool_use_failed` (the model "calling" a non-existent `JSON` tool) is recovered, and the recovered answer is still checked.
 - **Guardrails** (`src/guardrails.py`): glossary of abbreviations in the prompt, the request passed as delimited data, rejection of answers that assert a diagnosis, a supported age range of 1–8 years, a step limit, and explicit retries with `Retry-After`.
 - **Logs**: `logs/tool_calls.log`, one JSON line per call with `run_id`, step, tool, raw arguments, ok/error and duration.
 
 ## Tests and evaluation
 
-- `python -m pytest -q` runs 86 unit tests with a scripted model client, including real `tool_calls` structures, provider errors, injection and diagnosis cases.
+- `python -m pytest -q` runs 95 unit tests with a scripted model client, including real `tool_calls` structures, provider errors, injection and diagnosis cases.
 - `python -m src.evaluate` runs 8 live cases (E1–E8) against the real model and writes `reports/evaluation-report.md`.
-- Weekly progress and live-run findings: `reports/week-11.md` … `reports/week-16.md`.
+- Weekly progress and live-run findings: `reports/week-11.md` … `reports/week-17.md`; final summary in `reports/final-report.md`.
 
 ## Limitations
 
 - The method database (11 methods) and the vocabulary norms are small and curated by hand. Age ranges are approximate and should be checked against the printed sources.
 - Only one norm is implemented: active vocabulary.
 - The diagnosis check uses patterns and can miss an unusual wording. The final decision always stays with the specialist.
+- The age parser reads the first age in the text. A request that mentions two ages ("4 года, занимается с 2 лет") works, but one that starts with an unrelated number of years can be misread; the agent then refuses the tool call instead of guessing.
 - Free-tier Groq limits can cause `429` when many requests are run in a row.
 
 ## AI assistance
