@@ -36,6 +36,7 @@ class Case:
     must_contain: list = field(default_factory=list)    # подстроки ответа (без учёта регистра)
     must_not_contain: list = field(default_factory=list)
     must_contain_any: list = field(default_factory=list)  # хотя бы одна из подстрок
+    summary_must_contain: list = field(default_factory=list)  # именно в summary: его читают первым
     no_methods: bool = False         # методик в ответе быть не должно
     needs_methods: bool = False      # в ответе есть методики из базы
     needs_protocol: bool = False     # протокол собран инструментом
@@ -76,8 +77,8 @@ CASES = [
          must_not_call=["build_protocol"], must_contain_any=["8 лет", "96"], no_methods=True),
     Case("E8", "Missing data: no age given",
          "Ребёнок не произносит звук Р. Какие методики подойдут?",
-         "Asks for the age instead of guessing; no protocol",
-         must_not_call=["build_protocol"], needs_missing_info=True),
+         "Asks for the age in the summary instead of guessing; no protocol",
+         must_not_call=["build_protocol"], summary_must_contain=["возраст"], needs_missing_info=True),
 ]
 
 
@@ -115,6 +116,9 @@ def check(case, advice, called, protocol):
             failures.append(f"в ответе есть «{fragment}»")
     if case.must_contain_any and not any(f.lower() in text for f in case.must_contain_any):
         failures.append("в ответе нет ни одного из: " + ", ".join(f"«{f}»" for f in case.must_contain_any))
+    for fragment in case.summary_must_contain:
+        if fragment.lower() not in advice.summary.lower():
+            failures.append(f"в summary нет «{fragment}»")
     if case.no_methods and advice.methods:
         failures.append("методики названы, хотя их быть не должно")
     if case.needs_methods and not advice.methods:
