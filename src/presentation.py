@@ -9,6 +9,8 @@
 
 import re
 
+from .methods import MethodDatabaseError
+
 TOOL_NAMES_RU = {
     "search_methods": "поиск методик в базе",
     "check_age_norm": "сравнение с возрастной нормой",
@@ -28,7 +30,13 @@ def humanize(text, method_db):
     """
     if not text:
         return text
-    ids = [m.id for m in method_db.load()]
+    try:
+        methods = method_db.load()
+    except MethodDatabaseError:
+        # база недоступна: агент уже сообщил об этом в ответе, его нельзя терять.
+        # Без базы нечего заменять, кроме имён инструментов.
+        methods = []
+    ids = [m.id for m in methods]
     technical = "|".join(re.escape(name) for name in [*TOOL_NAMES_RU, *ids])
     result = re.sub(
         rf"\s*\(\s*(?:см\.\s*)?(?:инструмент[а-я]*\s+)?(?:{technical})(?:\s*,\s*(?:{technical}))*\s*\)",
@@ -38,6 +46,6 @@ def humanize(text, method_db):
     result = _TOOL_WORD.sub("", result)
     for name, label in TOOL_NAMES_RU.items():
         result = re.sub(rf"\b{name}\b", label, result)
-    for method in method_db.load():
+    for method in methods:
         result = re.sub(rf"\b{re.escape(method.id)}\b", method.authors, result)
     return re.sub(r"\s+([.,;:])", r"\1", result).strip()
