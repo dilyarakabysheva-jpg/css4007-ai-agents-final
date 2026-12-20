@@ -26,11 +26,11 @@ C-level requirements and where they are met:
 | ≥ 2 meaningful tools | 3 tools in `src/tools.py` |
 | Tools registered with the LLM, LLM decides | JSON schemas from pydantic models, `tool_choice="auto"`, no `if` on the request text |
 | Real execution, results returned to the LLM | `Agent._run_tools` adds each result as a `tool` message |
-| Answer based on tool results | method grounding check in `Agent.run`; `build_protocol` accepts only confirmed ids |
+| Answer based on tool results | method grounding check in `Agent.run`; `build_protocol` accepts only confirmed ids; a requested protocol is checked before the answer is accepted |
 | Requests without tools | E1 (glossary definition, no tool calls) |
 | Argument validation | pydantic models with `extra="forbid"`, age range 12–96 months, enums for areas and measures; since week 17 the age must match the request |
 | Failed tools and unavailable information | every failure becomes `{"error": …}` for the model; E7 (age out of range), E8 (no age) |
-| ≥ 8 tests | 99 unit tests + 8 live evaluation cases |
+| ≥ 8 tests | 103 unit tests + 8 live evaluation cases |
 | Tool execution logs | `logs/tool_calls.log`, one JSON line per call |
 
 ## Setup and Execution
@@ -38,7 +38,7 @@ C-level requirements and where they are met:
 ```bash
 pip install -r requirements.txt
 cp .env.example .env            # put the Groq key after LLM_API_KEY=
-python -m pytest -q             # 99 tests, no API key needed
+python -m pytest -q             # 103 tests, no API key needed
 python -m src.cli "Девочка 5 лет, активный словарь 1200 слов. Это норма? Составь протокол обследования."
 LOG_LEVEL=INFO python -m src.cli "..."   # shows every agent step
 python -m src.evaluate                   # live evaluation E1–E8, writes reports/evaluation-report.md
@@ -64,11 +64,12 @@ Main decisions and why:
 5. **Provider problems are handled explicitly.** Groq often rejects the final answer as a call to a non-existent `JSON` tool; the agent recovers it from `failed_generation` and validates it as usual (week 14). Rate limits are retried with `Retry-After` (week 15).
 6. **Week 17: age only from the request.** Tool arguments with an age different from the request are rejected, and without an age in the request no tool runs. This closes the E8 limitation from the evaluation: the agent cannot pick methods for a guessed age, and the summary itself asks for the age.
 7. **Week 17: failures found while preparing the defense.** With the method database missing, the CLI used to drop the agent's honest answer and print only an error; now the answer and the failed tool call are shown. A missing API key used to end in a traceback; now it is a clear message. Data file paths can be set with `METHODS_PATH` and `NORMS_PATH`, so a tool failure can be shown live.
+8. **Week 17: completeness check for a requested protocol.** In the live run of 21 December the model built no protocol in E3 although it was asked for. The code does not call `build_protocol` itself; it checks that the requested result exists and, if not, sends the model one reminder. Tool selection stays with the model.
 
 ## Evaluation Results and Limitations
 
-- **Unit tests:** `python -m pytest -q` → **99 passed** (scripted model client with real `tool_calls` structures; provider errors, injection, diagnosis, step limit, logging, age check, missing data file, missing API key).
-- **Live evaluation:** final run on 18 December passed **8 of 8** cases (E1–E8). Two earlier runs gave 7/8: one failure was a wrong check (E7), the other a real agent weakness (E5), fixed in the prompt without weakening the check. Full table and failure analysis: `reports/evaluation-report.md`.
+- **Unit tests:** `python -m pytest -q` → **103 passed** (scripted model client with real `tool_calls` structures; provider errors, injection, diagnosis, step limit, logging, age check, missing data file, missing API key, protocol reminder).
+- **Live evaluation:** five runs of the same eight cases (E1–E8). Runs 1 and 2 gave 7/8 (E7: a wrong check; E5: a real agent weakness, fixed in the prompt), run 3 on 18 December gave 8/8. Run 4 on 21 December gave 7/8: in E3 the model skipped `build_protocol`; a completeness check in code now reminds it once. The run on the final commit is in `reports/evaluation-final-run.md`. Failure analysis of every run: `reports/evaluation-report.md`.
 
 Limitations:
 

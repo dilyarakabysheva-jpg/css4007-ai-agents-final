@@ -6,7 +6,7 @@ Commands for the final demonstration and for the unseen tests listed for level C
 
 ```bash
 git pull
-python -m pytest -q                 # 99 passed, no API key needed
+python -m pytest -q                 # 103 passed, no API key needed
 rm -f logs/tool_calls.log           # fresh log for the demonstration
 ```
 
