@@ -103,3 +103,43 @@ def test_проверка_E8_требует_возраст_именно_в_summa
     assert "в summary нет «возраст»" in check(CASE["E8"], old, [], protocol=None)
     old.summary += " " + MISSING_AGE_NOTE
     assert check(CASE["E8"], old, [], protocol=None) == []
+
+
+# --- отказ инструмента на защите: база недоступна (найдено 21 декабря) ---
+
+def test_пути_к_данным_берутся_из_окружения(tmp_path, monkeypatch):
+    from src.config import Config
+    from src.methods import MethodDatabase
+    from src.norms import NormDatabase
+    monkeypatch.setattr(Config, "methods_path", str(tmp_path / "m.json"))
+    monkeypatch.setattr(Config, "norms_path", str(tmp_path / "n.json"))
+    assert MethodDatabase().path == tmp_path / "m.json"
+    assert NormDatabase().path == tmp_path / "n.json"
+    assert MethodDatabase(tmp_path / "явный.json").path == tmp_path / "явный.json"
+
+
+def test_без_переменных_используются_файлы_проекта(monkeypatch):
+    from src.config import Config
+    from src.methods import DEFAULT_PATH, MethodDatabase
+    monkeypatch.setattr(Config, "methods_path", None)
+    assert MethodDatabase().path == DEFAULT_PATH
+
+
+def test_cli_показывает_ответ_агента_если_база_недоступна(tmp_path, monkeypatch, capsys):
+    from src import cli
+    from src.config import Config
+    monkeypatch.setattr(Config, "methods_path", str(tmp_path / "нет.json"))
+    client = ScriptedClient(
+        reply(tool_calls=[tool_call("c1", "search_methods", {"age_months": 50, "area": "articulation"})]),
+        final(summary="База методик недоступна, методики подобрать не удалось.",
+              next_steps=["Повторить search_methods позже."]),
+    )
+    monkeypatch.setattr(cli, "Agent", lambda: Agent(client=client))
+    monkeypatch.setattr("sys.argv", ["cli", "Мальчик 4 года 2 месяца, нет Р"])
+    assert cli.main() == 0
+    shown = capsys.readouterr().out
+    assert "База методик недоступна, методики подобрать не удалось." in shown
+    assert "Повторить поиск методик в базе позже." in shown
+    assert "search_methods" in shown and "-> ошибка" in shown
+    tool_message = [m for m in client.sent[-1]["messages"] if m["role"] == "tool"][0]
+    assert "Источник данных недоступен" in json.loads(tool_message["content"])["error"]
