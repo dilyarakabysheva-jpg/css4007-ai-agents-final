@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 
 from typing import get_args
 
@@ -120,6 +121,28 @@ TOOL_REJECTED_HINT = (
 )
 
 
+PROTOCOL_REQUEST = re.compile(r"протокол", re.IGNORECASE)
+PROTOCOL_HINT = (
+    "Специалист просил протокол обследования, а build_protocol в этом запросе не вызван. "
+    "Если методики уже найдены, вызови build_protocol с их id. "
+    "Если протокол собрать нельзя, объясни почему в summary. Потом ответь объектом JSON."
+)
+
+
+def protocol_missing(request, registry):
+    """Проверка полноты (неделя 17, финальный прогон 21 декабря: E3 без протокола).
+
+    Специалист просил протокол, методики уже подтверждены search_methods,
+    а протокола нет. Инструмент код не вызывает: он только возвращает модели
+    напоминание, а решение остаётся за ней.
+    """
+    return (
+        bool(PROTOCOL_REQUEST.search(request))
+        and registry.last_protocol is None
+        and bool(registry.confirmed_method_ids)
+    )
+
+
 MISSING_AGE_NOTE = "Укажите возраст ребёнка: без него методики и нормы не подбираются."
 
 
@@ -145,6 +168,7 @@ class AgentState:
             {"role": "user", "content": wrap_request(request)},
         ]
         self.tool_calls = []  # журнал: [{"name", "arguments", "ok"}]
+        self.protocol_reminded = False  # напоминание о протоколе отправляется не больше одного раза
         self.recovered_rejections = 0  # сколько раз Groq отклонил «вызов» JSON и ответ был спасён
         self.step = 0
 
@@ -206,6 +230,12 @@ class Agent:
                 logger.warning("ответ похож на диагноз, отправлен на переписывание")
                 state.messages.append({"role": "assistant", "content": content})
                 state.messages.append({"role": "user", "content": DIAGNOSIS_HINT})
+                continue
+            if not state.protocol_reminded and protocol_missing(state.request, self.registry):
+                logger.warning("протокол просили, но build_protocol не вызван: напоминание модели")
+                state.protocol_reminded = True
+                state.messages.append({"role": "assistant", "content": content})
+                state.messages.append({"role": "user", "content": PROTOCOL_HINT})
                 continue
             return ensure_missing_age_stated(advice, request_age)
         used = ", ".join(call["name"] for call in state.tool_calls) or "нет"
