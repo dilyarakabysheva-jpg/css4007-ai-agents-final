@@ -143,3 +143,12 @@ def test_cli_показывает_ответ_агента_если_база_не
     assert "search_methods" in shown and "-> ошибка" in shown
     tool_message = [m for m in client.sent[-1]["messages"] if m["role"] == "tool"][0]
     assert "Источник данных недоступен" in json.loads(tool_message["content"])["error"]
+
+
+def test_cli_без_ключа_api_даёт_понятное_сообщение(monkeypatch, capsys):
+    from src import cli
+    from src.config import Config
+    monkeypatch.setattr(Config, "api_key", None)
+    monkeypatch.setattr("sys.argv", ["cli", "Что такое ТНР?"])
+    assert cli.main() == 1
+    assert "Ошибка настройки: LLM_API_KEY не задан" in capsys.readouterr().out

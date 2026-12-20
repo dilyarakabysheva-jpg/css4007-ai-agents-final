@@ -110,6 +110,9 @@ def main():
     except LLMError as error:
         print(f"Ошибка: {error}")
         return 1
+    except RuntimeError as error:  # нет ключа API (Config.validate): сообщение вместо трассировки
+        print(f"Ошибка настройки: {error}")
+        return 1
     except (ValidationError, ValueError) as error:
         print(f"Данные не прошли валидацию: {error}")
         return 1
